@@ -48,19 +48,15 @@ flowchart TD
     CHECKOUT_REQ --> CHECKOUT[예약 컨텍스트\nCheckOutRecorded 발행]
     CHECKOUT --> DONE([숙박 완료])
 
-    %% 취소 흐름
-    CONFIRMED --> CANCEL_REQ([고객: 취소 요청])
+    %% 취소 흐름 (전체 취소만 허용 — 날짜 단위 부분 취소 금지)
+    CONFIRMED --> CANCEL_REQ([고객: 예약 취소 요청])
     CANCEL_REQ --> CANCEL_CHECK{예약 컨텍스트\n취소 가능 여부 확인}
     CANCEL_CHECK -- 체크인 이후 취소 시도 --> CANCEL_BLOCK([취소 불가\n불변조건 위반])
-    CANCEL_CHECK -- 부분 취소 가능 --> PARTIAL_CANCEL[결제 컨텍스트\nTransactionDetail 환불 row 추가\nTransaction 상태: PartialCancelled\nPartialRefundProcessed 발행]
-    PARTIAL_CANCEL --> PARTIAL_DONE([부분 취소 완료\n예약 DateRange 조정])
-
-    CANCEL_CHECK -- 전체 취소 --> FULL_CANCEL_CHECK{결제 컨텍스트\n잔여 결제금액 확인}
-    FULL_CANCEL_CHECK -- 잔여 금액 = 0 --> FULLY_CANCELLED[결제 컨텍스트\nTransaction 상태: FullyCancelled\nTransactionFullyRefunded 발행]
-    FULL_CANCEL_CHECK -- 잔여 금액 > 0 --> PARTIAL_CANCEL
-    FULLY_CANCELLED --> SCHEDULE_RESTORE[숙소 컨텍스트\n일정 선택가능 상태 복원]
-    FULLY_CANCELLED --> BOOKING_CANCELLED[예약 컨텍스트\n예약 상태: 취소됨\nBookingCancelled 발행]
-    SCHEDULE_RESTORE & BOOKING_CANCELLED --> CANCEL_DONE([전체 취소 완료])
+    CANCEL_CHECK -- 취소 가능 --> PENALTY_CALC[숙소 컨텍스트\nCalculateCancellationRefund\n페널티 구간별 환불 금액 산출]
+    PENALTY_CALC --> REFUND_REQ[결제 컨텍스트\nTransaction.cancelWithPenalty\nTransactionDetail 환불 row 추가\nTransaction 상태: FullyCancelled\nTransactionFullyRefunded 발행]
+    REFUND_REQ --> SCHEDULE_RESTORE[숙소 컨텍스트\n확정 예약일 제거\n일정 선택가능 상태 복원]
+    REFUND_REQ --> BOOKING_CANCELLED[예약 컨텍스트\n예약 상태: 취소됨\nBookingCancelled 발행]
+    SCHEDULE_RESTORE & BOOKING_CANCELLED --> CANCEL_DONE([취소 완료])
 
     %% 스타일: 도메인별 색상
     style PREEMPT_CHECK fill:#dbeafe,stroke:#3b82f6
@@ -81,9 +77,8 @@ flowchart TD
     style PAY_PROCESS fill:#fef9c3,stroke:#eab308
     style PAY_FAIL fill:#fef9c3,stroke:#eab308
     style PAY_DONE fill:#fef9c3,stroke:#eab308
-    style PARTIAL_CANCEL fill:#fef9c3,stroke:#eab308
-    style FULL_CANCEL_CHECK fill:#fef9c3,stroke:#eab308
-    style FULLY_CANCELLED fill:#fef9c3,stroke:#eab308
+    style PENALTY_CALC fill:#dbeafe,stroke:#3b82f6
+    style REFUND_REQ fill:#fef9c3,stroke:#eab308
 ```
 
 ---
@@ -139,31 +134,29 @@ sequenceDiagram
     호스트->>예약컨텍스트: 체크아웃 처리
     예약컨텍스트->>예약컨텍스트: CheckOutRecorded 발행
 
-    %% 부분 취소
-    고객->>예약컨텍스트: 부분 취소 요청
+    %% 고객 요청 취소 — 날짜 단위 부분 취소 없음, 전체 취소 + 페널티 차감 환불
+    %% 고객 요청 취소 (전체 취소만 허용, 페널티 차감 환불)
+    고객->>예약컨텍스트: 취소 미리보기 요청
+    예약컨텍스트->>숙소컨텍스트: CalculateCancellationRefund(roomId, paidAmount, checkInDate)
+    숙소컨텍스트->>숙소컨텍스트: AccommodationOperationPolicy 로 환불 금액 산출
+    숙소컨텍스트-->>예약컨텍스트: refundAmount / penaltyAmount / ratio
+    예약컨텍스트-->>고객: 환불 금액 미리보기 반환
+
     alt 체크인 이후 취소 시도
         예약컨텍스트-->>고객: 취소 불가 (불변조건)
-    else 부분 취소 가능
-        예약컨텍스트->>결제컨텍스트: BookingPartiallyCancelled 전달
-        결제컨텍스트->>결제컨텍스트: TransactionDetail 환불 row 추가 (RefundAmount, RefundStatus)
-        결제컨텍스트->>결제컨텍스트: Transaction 상태 → PartialCancelled
-        결제컨텍스트->>Kafka: PartialRefundProcessed 발행
-        Kafka->>예약컨텍스트: PartialRefundProcessed 수신
-        예약컨텍스트->>예약컨텍스트: 예약 DateRange 조정
-        예약컨텍스트-->>고객: 부분 취소 완료 알림
+    else 취소 확정
+        고객->>예약컨텍스트: 예약 취소 확정 요청
+        예약컨텍스트->>숙소컨텍스트: 페널티 재계산
+        예약컨텍스트->>결제컨텍스트: RefundTransactionUseCase.cancelWithPenalty(refundAmount)
+        결제컨텍스트->>결제컨텍스트: TransactionDetail 환불 row 1건 추가
+        결제컨텍스트->>결제컨텍스트: Transaction 상태 → FullyCancelled (한 번으로 종료)
+        결제컨텍스트->>Kafka: TransactionFullyRefunded 발행
+        Kafka->>예약컨텍스트: TransactionFullyRefunded 수신 (멱등)
+        예약컨텍스트->>예약컨텍스트: BookingOrder 상태 → CANCELLED, 확정 선점 해제
+        예약컨텍스트->>Kafka: BookingCancelled 발행
+        Kafka->>숙소컨텍스트: BookingCancelled / 선점 해제 처리
+        예약컨텍스트-->>고객: 취소 완료 및 환불 금액 알림
     end
-
-    %% 전체 취소
-    고객->>예약컨텍스트: 전체 취소 요청
-    예약컨텍스트->>결제컨텍스트: BookingCancelled 전달
-    결제컨텍스트->>결제컨텍스트: 잔여 결제금액 확인
-    결제컨텍스트->>결제컨텍스트: Transaction 상태 → FullyCancelled
-    결제컨텍스트->>Kafka: TransactionFullyRefunded 발행
-    Kafka->>숙소컨텍스트: TransactionFullyRefunded 수신
-    숙소컨텍스트->>숙소컨텍스트: 일정 선택가능 상태 복원
-    Kafka->>예약컨텍스트: TransactionFullyRefunded 수신
-    예약컨텍스트->>예약컨텍스트: BookingCancelled 발행 + 예약 상태 → 취소됨
-    예약컨텍스트-->>고객: 전체 취소 및 환불 완료 알림
 ```
 
 ---
@@ -172,22 +165,21 @@ sequenceDiagram
 
 ```mermaid
 stateDiagram-v2
-    [*] --> Paid : 결제 성공\nTransactionCompleted\nTransactionDetail row 생성
+    [*] --> Pending : Transaction 생성
+    Pending --> Paid : 결제 성공\nTransactionCompleted\nTransactionDetail PAYMENT row 생성
+    Pending --> Failed : 결제 실패\nTransactionFailed
 
-    Paid --> PartialCancelled : 부분 취소 요청\nPartialRefundProcessed\nTransactionDetail 환불 row 추가
-
-    PartialCancelled --> PartialCancelled : 추가 부분 취소\nPartialRefundProcessed\nTransactionDetail 환불 row 누적
-
-    PartialCancelled --> FullyCancelled : 잔여금액 = 0\nTransactionFullyRefunded
-
-    Paid --> FullyCancelled : 전액 취소\nTransactionFullyRefunded
+    Paid --> FullyCancelled : 고객 취소\n페널티 차감 환불 1회\nTransactionFullyRefunded
+    Paid --> Cancelled : Booking EXPIRED 확인\n전액 환불\nTransactionCancelled
 
     FullyCancelled --> [*]
+    Cancelled --> [*]
+    Failed --> [*]
 
-    note right of PartialCancelled
-        TransactionDetail은 append-only
-        취소마다 환불 row 추가
-        row 수정 불가 (불변조건)
+    note right of FullyCancelled
+        TransactionDetail 은 append-only
+        고객 취소는 REFUND row 1건만 추가되며
+        페널티 잔액은 호스트 몫으로 남아 추가 환불 대상 아님
     end note
 ```
 

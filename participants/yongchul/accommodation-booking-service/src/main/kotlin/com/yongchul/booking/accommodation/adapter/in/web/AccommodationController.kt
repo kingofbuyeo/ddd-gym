@@ -5,12 +5,16 @@ import com.yongchul.booking.accommodation.application.port.`in`.BlockRoomSchedul
 import com.yongchul.booking.accommodation.application.port.`in`.RegisterAccommodationUseCase
 import com.yongchul.booking.accommodation.application.service.AccommodationService
 import com.yongchul.booking.accommodation.domain.RoomScheduleType
-import com.yongchul.booking.accommodation.domain.vo.PreemptionPolicy
+import com.yongchul.booking.accommodation.domain.vo.AccommodationOperationPolicy
+import com.yongchul.booking.accommodation.domain.vo.CancellationPenaltyTier
+import com.yongchul.booking.accommodation.domain.vo.PartialCancellationPolicy
 import com.yongchul.booking.common.Money
 import org.springframework.format.annotation.DateTimeFormat
 import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.*
+import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.LocalTime
 
 @RestController
 @RequestMapping("/api/v1/accommodations")
@@ -50,7 +54,8 @@ class AccommodationController(
                 address = request.address,
                 description = request.description,
                 hostName = request.hostName,
-                preemptionPolicy = request.toPreemptionPolicy(),
+                operationPolicy = request.toOperationPolicy(),
+                checkInTime = request.checkInTime?.let { LocalTime.parse(it) },
             )
         )
         return ResponseEntity.ok(accommodation.id)
@@ -67,7 +72,7 @@ class AccommodationController(
                 roomName = request.roomName,
                 capacity = request.capacity,
                 pricePerNight = Money.of(request.pricePerNight),
-                preemptionPolicy = request.toPreemptionPolicy(),
+                operationPolicy = request.toOperationPolicy(),
             )
         )
         return ResponseEntity.ok().build()
@@ -91,6 +96,13 @@ class AccommodationController(
         return ResponseEntity.ok().build()
     }
 
+    data class CancellationPenaltyTierRequest(
+        val minDaysToCheckIn: Int,
+        val refundRatio: BigDecimal,
+    ) {
+        fun toTier() = CancellationPenaltyTier(minDaysToCheckIn = minDaysToCheckIn, refundRatio = refundRatio)
+    }
+
     data class RegisterRequest(
         val name: String,
         val address: String,
@@ -101,14 +113,23 @@ class AccommodationController(
         val longLeadTimeDays: Int = 30,
         val longLeadTimeTtlMinutes: Long = 120,
         val defaultTtlMinutes: Long = 60,
+        val cancellationPenaltyTiers: List<CancellationPenaltyTierRequest>? = null,
+        /** ISO-8601 LocalTime 문자열 (예: "15:00"). null 이면 기본값(15:00) 사용 */
+        val checkInTime: String? = null,
     ) {
-        fun toPreemptionPolicy() = PreemptionPolicy(
-            shortLeadTimeDays = shortLeadTimeDays,
-            shortLeadTimeTtlMinutes = shortLeadTimeTtlMinutes,
-            longLeadTimeDays = longLeadTimeDays,
-            longLeadTimeTtlMinutes = longLeadTimeTtlMinutes,
-            defaultTtlMinutes = defaultTtlMinutes,
-        )
+        fun toOperationPolicy(): AccommodationOperationPolicy {
+            val tiers = cancellationPenaltyTiers?.map { it.toTier() }
+                ?.takeIf { it.isNotEmpty() }
+                ?: AccommodationOperationPolicy.DEFAULT_TIERS
+            return AccommodationOperationPolicy(
+                shortLeadTimeDays = shortLeadTimeDays,
+                shortLeadTimeTtlMinutes = shortLeadTimeTtlMinutes,
+                longLeadTimeDays = longLeadTimeDays,
+                longLeadTimeTtlMinutes = longLeadTimeTtlMinutes,
+                defaultTtlMinutes = defaultTtlMinutes,
+                cancellationPenaltyTiers = tiers,
+            )
+        }
     }
 
     data class AddRoomRequest(
@@ -120,14 +141,23 @@ class AccommodationController(
         val longLeadTimeDays: Int = 30,
         val longLeadTimeTtlMinutes: Long = 120,
         val defaultTtlMinutes: Long = 60,
+        val cancellationPenaltyTiers: List<CancellationPenaltyTierRequest>? = null,
+        val partialCancellationPolicy: PartialCancellationPolicyRequest? = null,
     ) {
-        fun toPreemptionPolicy() = PreemptionPolicy(
-            shortLeadTimeDays = shortLeadTimeDays,
-            shortLeadTimeTtlMinutes = shortLeadTimeTtlMinutes,
-            longLeadTimeDays = longLeadTimeDays,
-            longLeadTimeTtlMinutes = longLeadTimeTtlMinutes,
-            defaultTtlMinutes = defaultTtlMinutes,
-        )
+        fun toOperationPolicy(): AccommodationOperationPolicy {
+            val tiers = cancellationPenaltyTiers?.map { it.toTier() }
+                ?.takeIf { it.isNotEmpty() }
+                ?: AccommodationOperationPolicy.DEFAULT_TIERS
+            return AccommodationOperationPolicy(
+                shortLeadTimeDays = shortLeadTimeDays,
+                shortLeadTimeTtlMinutes = shortLeadTimeTtlMinutes,
+                longLeadTimeDays = longLeadTimeDays,
+                longLeadTimeTtlMinutes = longLeadTimeTtlMinutes,
+                defaultTtlMinutes = defaultTtlMinutes,
+                cancellationPenaltyTiers = tiers,
+                partialCancellationPolicy = partialCancellationPolicy?.toPolicy(),
+            )
+        }
     }
 
     @PostMapping("/{accommodationId}/rooms/{roomId}/schedules/block/bulk")
@@ -171,4 +201,38 @@ class AccommodationController(
         val type: RoomScheduleType,
         val reason: String?,
     )
+
+    // ─── Week3 신규: 부분취소 정책 설정 ───
+
+    /**
+     * 호스트가 방의 부분취소 정책을 설정/변경한다.
+     * `enabled=false` 또는 요청 body 없음(null)이면 부분취소 불가로 초기화.
+     */
+    @PutMapping("/{accommodationId}/rooms/{roomId}/partial-cancellation-policy")
+    fun updatePartialCancellationPolicy(
+        @PathVariable accommodationId: Long,
+        @PathVariable roomId: Long,
+        @RequestBody(required = false) request: PartialCancellationPolicyRequest?,
+    ): ResponseEntity<Unit> {
+        registerAccommodationUseCase.updatePartialCancellationPolicy(
+            RegisterAccommodationUseCase.UpdatePartialCancellationPolicyCommand(
+                accommodationId = accommodationId,
+                roomId = roomId,
+                policy = request?.toPolicy(),
+            )
+        )
+        return ResponseEntity.ok().build()
+    }
+
+    data class PartialCancellationPolicyRequest(
+        val enabled: Boolean,
+        val deadlineDaysBeforeCheckIn: Int,
+        val penaltyRatio: BigDecimal,
+    ) {
+        fun toPolicy() = PartialCancellationPolicy(
+            enabled = enabled,
+            deadlineDaysBeforeCheckIn = deadlineDaysBeforeCheckIn,
+            penaltyRatio = penaltyRatio,
+        )
+    }
 }

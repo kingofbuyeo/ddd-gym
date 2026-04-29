@@ -4,9 +4,10 @@ import com.yongchul.booking.accommodation.domain.Accommodation
 import com.yongchul.booking.accommodation.domain.Room
 import com.yongchul.booking.accommodation.domain.RoomSchedule
 import com.yongchul.booking.accommodation.domain.RoomScheduleType
-import com.yongchul.booking.accommodation.domain.vo.PreemptionPolicy
+import com.yongchul.booking.accommodation.domain.vo.AccommodationOperationPolicy
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.math.RoundingMode
 
 data class AccommodationResponse(
     val id: Long,
@@ -14,7 +15,9 @@ data class AccommodationResponse(
     val address: String,
     val description: String?,
     val hostName: String,
-    val preemptionPolicy: PolicyResponse,
+    val operationPolicy: PolicyResponse,
+    /** ISO LocalTime 문자열 (예: "15:00") */
+    val checkInTime: String,
     val rooms: List<RoomResponse>,
 ) {
     data class RoomResponse(
@@ -23,9 +26,19 @@ data class AccommodationResponse(
         val capacity: Int,
         val pricePerNight: BigDecimal,
         val currency: String,
-        val preemptionPolicy: PolicyResponse,
+        val operationPolicy: PolicyResponse,
+        val partialCancellationPolicy: PartialCancellationPolicyResponse?,
         val blockedDates: List<BlockedDate>,
         val bookedDates: List<LocalDate>,
+    )
+
+    data class PartialCancellationPolicyResponse(
+        val enabled: Boolean,
+        val deadlineDaysBeforeCheckIn: Int,
+        /** 환불 비율 (0.0~1.0). 예: 0.9 = 페널티 10% */
+        val penaltyRatio: BigDecimal,
+        /** 화면 표시용 페널티 퍼센트. 예: 10 */
+        val penaltyPercent: Int,
     )
 
     data class BlockedDate(
@@ -34,12 +47,18 @@ data class AccommodationResponse(
         val reason: String?,
     )
 
+    data class CancellationPenaltyTierResponse(
+        val minDaysToCheckIn: Int,
+        val refundRatio: BigDecimal,
+    )
+
     data class PolicyResponse(
         val shortLeadTimeDays: Int,
         val shortLeadTimeTtlMinutes: Long,
         val longLeadTimeDays: Int,
         val longLeadTimeTtlMinutes: Long,
         val defaultTtlMinutes: Long,
+        val cancellationPenaltyTiers: List<CancellationPenaltyTierResponse>,
     )
 
     companion object {
@@ -54,7 +73,8 @@ data class AccommodationResponse(
             address = accommodation.address,
             description = accommodation.description,
             hostName = accommodation.hostName,
-            preemptionPolicy = accommodation.preemptionPolicy.toResponse(),
+            operationPolicy = accommodation.operationPolicy.toResponse(),
+            checkInTime = accommodation.effectiveCheckInTime().toString(),
             rooms = rooms.map { room ->
                 RoomResponse(
                     id = room.id,
@@ -62,7 +82,23 @@ data class AccommodationResponse(
                     capacity = room.capacity,
                     pricePerNight = room.pricePerNight.amount,
                     currency = room.pricePerNight.currency,
-                    preemptionPolicy = room.preemptionPolicy.toResponse(),
+                    operationPolicy = room.operationPolicy.toResponse(),
+                    partialCancellationPolicy = room.resolvedPolicy()
+                        .partialCancellationPolicy
+                        ?.takeIf { it.effectiveEnabled }
+                        ?.let { p ->
+                            val ratio = p.effectivePenaltyRatio
+                            PartialCancellationPolicyResponse(
+                                enabled = true,
+                                deadlineDaysBeforeCheckIn = p.effectiveDeadlineDays,
+                                penaltyRatio = ratio,
+                                penaltyPercent = BigDecimal.ONE
+                                    .subtract(ratio)
+                                    .multiply(BigDecimal("100"))
+                                    .setScale(0, RoundingMode.HALF_UP)
+                                    .toInt(),
+                            )
+                        },
                     blockedDates = (schedulesByRoomId[room.id] ?: emptyList()).map { s ->
                         BlockedDate(date = s.blockedDate, type = s.type, reason = s.reason)
                     },
@@ -71,14 +107,20 @@ data class AccommodationResponse(
             },
         )
 
-        private fun PreemptionPolicy?.toResponse(): PolicyResponse {
-            val p = this ?: PreemptionPolicy()
+        private fun AccommodationOperationPolicy?.toResponse(): PolicyResponse {
+            val p = this ?: AccommodationOperationPolicy()
             return PolicyResponse(
-                shortLeadTimeDays = p.shortLeadTimeDays,
-                shortLeadTimeTtlMinutes = p.shortLeadTimeTtlMinutes,
-                longLeadTimeDays = p.longLeadTimeDays,
-                longLeadTimeTtlMinutes = p.longLeadTimeTtlMinutes,
-                defaultTtlMinutes = p.defaultTtlMinutes,
+                shortLeadTimeDays = p.effectiveShortLeadTimeDays,
+                shortLeadTimeTtlMinutes = p.effectiveShortLeadTimeTtlMinutes,
+                longLeadTimeDays = p.effectiveLongLeadTimeDays,
+                longLeadTimeTtlMinutes = p.effectiveLongLeadTimeTtlMinutes,
+                defaultTtlMinutes = p.effectiveDefaultTtlMinutes,
+                cancellationPenaltyTiers = p.effectiveCancellationPenaltyTiers.map {
+                    CancellationPenaltyTierResponse(
+                        minDaysToCheckIn = it.minDaysToCheckIn,
+                        refundRatio = it.refundRatio,
+                    )
+                },
             )
         }
     }

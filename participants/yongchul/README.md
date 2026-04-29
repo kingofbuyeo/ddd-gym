@@ -143,9 +143,11 @@ domain/              ← Entity, VO, Event (순수 도메인)
 | 객체 | 유형 | 설명 |
 |------|------|------|
 | `Transaction` | Aggregate Root | 결제 정보 (상태, 총액) |
-| `TransactionDetail` | Entity | 결제 세부 내역 (완료, 취소, 부분 환불) |
+| `TransactionDetail` | Entity | 결제/환불 내역 (append-only, 결제·환불 row 누적) |
 | `LedgerInfo` | Value Object | 원장 정보 (결제 수단, 거래 ID) |
 | `RefundAmount` | Value Object | 환불 금액 정보 |
+| `AccommodationOperationPolicy` | Value Object | 숙소 운영 정책 (선점 TTL + 취소 페널티 구간). 페널티 최대 50%, JSON 컬럼에 AttributeConverter 로 직렬화 |
+| `CancellationPenaltyTier` | Value Object | 취소 페널티 단일 구간 (minDaysToCheckIn, refundRatio 0.5~1.0) |
 
 ---
 
@@ -157,7 +159,8 @@ domain/              ← Entity, VO, Event (순수 도메인)
 | **객실 (Room)** | 숙소에 속한 예약 가능 단위 |
 | **예약 주문 (BookingOrder)** | 고객이 생성한 예약 요청 단위 |
 | **선점 (Preemption)** | Redis SETNX로 특정 날짜를 임시 점유하는 행위. TTL 동안 타 고객의 동일 날짜 예약을 방지 |
-| **선점 정책 (PreemptionPolicy)** | 체크인 리드타임에 따라 선점 TTL을 차등 적용하는 규칙 |
+| **숙소 운영 정책 (AccommodationOperationPolicy)** | 선점 TTL + 취소 페널티 구간을 묶은 숙소/방별 운영 규칙 (기존 PreemptionPolicy 리네이밍) |
+| **취소 페널티 구간 (CancellationPenaltyTier)** | 체크인까지 남은 일수 구간별 환불 비율. 페널티 최대 50% |
 | **리드타임 (Lead Time)** | 현재 날짜와 체크인 날짜 사이의 일수 |
 | **TTL (Time To Live)** | Redis 선점 키의 유효 시간. 만료 시 예약 주문이 EXPIRED 전이 |
 | **예약 불가 날짜** | 호스트 차단일(`RoomSchedule`) + 확정 예약일(`ConfirmedBookingDate`)의 합집합 |

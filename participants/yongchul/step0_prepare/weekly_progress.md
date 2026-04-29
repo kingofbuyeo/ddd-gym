@@ -14,7 +14,7 @@ START 챗봇과 대화를 끝낼 때마다 이 파일을 갱신해 다음 세션
 ## 전체 체크리스트
 - [x] Week1 기록 완료
 - [x] Week2 기록 완료
-- [ ] Week3 기록 완료
+- [x] Week3 기록 완료
 
 ---
 
@@ -102,7 +102,31 @@ START 챗봇과 대화를 끝낼 때마다 이 파일을 갱신해 다음 세션
 
 ### Step 3 – Week3
 - **참가자**: yongchul
-- **진행 내용 요약**: 
-- **AI 대화 로그 링크/메모**: 
-- **PR/노션 링크**: 
-- **다음 액션**: 
+- **진행 내용 요약**:
+  - DDD Gym 5개 영역(경계·책임·트랜잭션·이벤트·상태) 질문 루프 1라운드 완료.
+  - 답변에서 드러난 약점에 대해 보강 질문 2라운드 진행 (Q1a, Q1b, Q2a, Q3-A).
+  - Week2 이월 4개 질문(Redis fallback, Kafka 멱등성, 호스트 강제 차단 보상, OTA 직접 인입) 통합 답변 정리.
+  - 파괴적 요구사항 1건(호스트 정책 강화 어뷰즈) 제안 및 결정 도출.
+- **확정된 핵심 결정 2개**:
+  1. 숙소 운영 정책 단일 VO (`AccommodationOperationPolicy` = 선점 TTL + 페널티). 페널티 비율 산출은 숙소가, 환불 금액 계산(`paidAmount × ratio`)은 예약이 책임.
+  2. "부분 취소" = 전체 취소 + 페널티 차감 환불. 도메인 이벤트는 `TransactionFullyRefundedEvent` 단일. 페널티 정책 적용 기준은 취소 시점.
+- **버린 대안**: 날짜 단위 부분 취소 / 예약 시점 정책 스냅샷 / `PartialRefundProcessedEvent` 누적 / 호스트 강제 취소 자동 환불 / Outbox 패턴.
+- **도출된 코드 갭** (후속 작업, `question_log.md` 표 참조):
+  - Q1a: `RefundCalculation` 에서 `refundAmount`/`paidAmount` 제거, 곱셈 책임을 예약 컨텍스트로 이전
+  - Q2a: 숙소별 체크인 시간 + 자동 체크인 배치 도입
+  - Q3-A: DB 서비스 / Kafka 서비스 / 오케스트레이션 메서드 분리 (오케스트레이션 non-transactional)
+  - Q7/Q9: 호스트 발 강제 취소 경로(100% 환불) 별도 API 추가
+  - Q5: Redis 장애 DB fallback 동시 선점 race 방어 구체화
+- **AI 대화 로그 링크/메모**: Claude Code (claude-opus-4-7) 세션, 2026-04-27. CLAUDE.md "정답 금지, 질문만" 코치 모드로 진행.
+- **PR/노션 링크**: -
+- **코드 갭 적용 결과 (B방식 — 5건 전부 적용 완료)**:
+  - **Q1a**: `CalculateCancellationRefundUseCase.calculateRefundRatio` 로 변경, 환불 금액 계산 책임을 `BookingOrderService.computeRefundAmount` 로 이전 (paidAmount × ratio).
+  - **Q3-A**: `TransactionDataService` (DB·`@Transactional`) + `TransactionService` (오케스트레이터, **`@Transactional` 미부착**) 분리. DB commit 후 Kafka publish 자연 보장.
+  - **Q7/Q9**: `HostCancelOrderUseCase` 신설, `POST /api/v1/host/booking-orders/{id}/cancel` 엔드포인트, FE 예약 상세에 호스트 강제 취소 카드 추가 (페널티 미부과 100% 환불).
+  - **Q2a**: `Accommodation.checkInTime` 필드 추가 + `AutoCheckInScheduler` (`@EnableScheduling`, 5분 주기) 구현. RegisterAccommodationPage 에 체크인 시간 입력 추가.
+  - **Q5**: `PreemptionFallback` 엔티티 + 레포 추가, `SchedulePreemptionRedisAdapter` 가 `RedisConnectionFailureException` 캐치 시 DB 폴백 INSERT (unique 제약으로 race 방어).
+- **검증 상태**: BE `./gradlew test` BUILD SUCCESSFUL, FE `tsc --noEmit` 통과.
+- **다음 액션**:
+  - 통합 테스트 보강 (BE: hostCancel / DB-fallback / 자동 체크인 단위 테스트, FE: 호스트 강제 취소 UX)
+  - 운영 모니터링 항목 정리 (자동 체크인 실패 알림, Redis 장애 감지, 폴백 row 누적 추이)
+  - PR 본문에 `summary_outline.md` 인용 + 13개 Q&A 링크 첨부
